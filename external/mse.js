@@ -202,6 +202,10 @@ var mseAddSourceBuffer = F2(function(msId, mimeType) {
     return _Scheduler_binding(function(callback) {
         var entry = _Mse_sources[msId];
         if (!entry) { callback(_Scheduler_fail(_Mse_invalidArgument())); return; }
+        if (typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function'
+                && !MediaSource.isTypeSupported(mimeType)) {
+            callback(_Scheduler_fail(_Mse_notSupported())); return;
+        }
         try {
             var sb = entry.ms.addSourceBuffer(mimeType);
             var id = ++_Mse_counter;
@@ -363,6 +367,7 @@ var mseSetAppendWindow = F3(function(sbId, start, end_) {
     return _Scheduler_binding(function(callback) {
         var sb = _Mse_sourceBuffers[sbId];
         if (!sb) { callback(_Scheduler_fail(_Mse_invalidArgument())); return; }
+        if (start >= end_) { callback(_Scheduler_fail(_Mse_invalidArgument())); return; }
         try {
             sb.appendWindowStart = start;
             sb.appendWindowEnd = end_;
