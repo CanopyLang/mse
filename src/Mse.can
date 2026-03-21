@@ -1,0 +1,373 @@
+module Mse exposing
+    ( MediaSourceId(..)
+    , SourceBufferId(..)
+    , ReadyState(..)
+    , AppendWindowBound(..)
+    , MediaSourceRef
+    , create
+    , attach
+    , detach
+    , end
+    , getReadyState
+    , getDuration
+    , setDuration
+    , addSourceBuffer
+    , removeSourceBuffer
+    , appendBuffer
+    , removeRange
+    , abort
+    , isUpdating
+    , getBuffered
+    , setTimestampOffset
+    , setAppendWindow
+    , onSourceOpen
+    , onSourceEnded
+    , onUpdateEnd
+    , onUpdateError
+    , clearSourceOpenHandler
+    , clearSourceEndedHandler
+    , clearUpdateEndHandler
+    , clearUpdateErrorHandler
+    )
+
+
+{-| Media Source Extensions (MSE) bindings for adaptive bitrate streaming.
+
+Provides typed wrappers around the W3C Media Source Extensions API, enabling
+adaptive bitrate streaming by programmatically feeding media segments into a
+`<video>` or `<audio>` element.
+
+# Types
+@docs MediaSourceId, SourceBufferId, ReadyState, AppendWindowBound, MediaSourceRef
+
+# MediaSource Lifecycle
+@docs create, attach, detach, end, getReadyState, getDuration, setDuration
+
+# SourceBuffer Management
+@docs addSourceBuffer, removeSourceBuffer
+
+# SourceBuffer Operations
+Fail with `InvalidArgument` if `isUpdating` returns True at call time.
+@docs appendBuffer, removeRange, abort
+
+# SourceBuffer Queries
+@docs isUpdating, getBuffered, setTimestampOffset, setAppendWindow
+
+# Event Handlers
+@docs onSourceOpen, onSourceEnded, onUpdateEnd, onUpdateError
+@docs clearSourceOpenHandler, clearSourceEndedHandler
+@docs clearUpdateEndHandler, clearUpdateErrorHandler
+
+-}
+
+
+import Bytes exposing (Bytes)
+import Media exposing (MediaId, Error)
+import Task exposing (Task)
+
+foreign import javascript "external/mse.js" as MseFFI
+
+
+{-| Opaque handle to a MediaSource object. Obtained from `create`. -}
+type MediaSourceId
+    = MediaSourceId Int
+
+
+{-| Opaque handle to a SourceBuffer object. Obtained from `addSourceBuffer`. -}
+type SourceBufferId
+    = SourceBufferId Int
+
+
+{-| The ready state of a MediaSource. -}
+type ReadyState
+    = Closed
+    | Open
+    | Ended
+
+
+{-| A bound for the append window start or end position in seconds. -}
+type AppendWindowBound
+    = AppendWindowBound Float
+
+
+{-| A created MediaSource with its opaque handle and object URL.
+Attach `url` to `video.src` (or `Media.src`) to connect the source
+to the media element.
+
+    create
+        |> Task.attempt GotMediaSource
+
+-}
+type alias MediaSourceRef =
+    { id : MediaSourceId
+    , url : String
+    }
+
+
+{-| Create a new MediaSource and return its handle plus a Blob URL.
+
+The Blob URL should be set as the `src` of a `<video>` element (via `attach`
+or directly with `Media.src`). Fails with `NotSupported` if MSE is unavailable.
+
+    Mse.create
+        |> Task.attempt GotSource
+
+-}
+create : Task Error MediaSourceRef
+create =
+    MseFFI.mseCreate ()
+
+
+{-| Attach a MediaSource (by its Blob URL) to a media element.
+
+Sets `video.src = url` and calls `video.load()`, triggering the `sourceopen`
+event when the MediaSource is ready to receive SourceBuffers.
+
+    Mse.attach sourceId model.mediaId
+
+-}
+attach : MediaSourceId -> MediaId -> Cmd msg
+attach (MediaSourceId msId) mediaId =
+    MseFFI.mseAttachCmd Task.perform msId (Media.unwrapId mediaId)
+
+
+{-| Detach a media element from its current MediaSource by clearing `video.src`.
+
+    Mse.detach model.mediaId
+
+-}
+detach : MediaId -> Cmd msg
+detach mediaId =
+    MseFFI.mseDetachCmd Task.perform (Media.unwrapId mediaId)
+
+
+{-| Signal the end of the media stream. Transitions the MediaSource to `Ended`.
+
+Fails with `InvalidArgument` if the MediaSource is not in `Open` state.
+
+    Mse.end sourceId
+        |> Task.attempt StreamEnded
+
+-}
+end : MediaSourceId -> Task Error ()
+end (MediaSourceId msId) =
+    MseFFI.mseEnd msId
+
+
+{-| Get the current ready state of a MediaSource.
+
+    Mse.getReadyState sourceId
+        |> Task.perform GotReadyState
+
+-}
+getReadyState : MediaSourceId -> Task Never ReadyState
+getReadyState (MediaSourceId msId) =
+    MseFFI.mseGetReadyState msId
+
+
+{-| Get the current duration of the MediaSource in seconds.
+
+    Mse.getDuration sourceId
+        |> Task.perform GotDuration
+
+-}
+getDuration : MediaSourceId -> Task Never Float
+getDuration (MediaSourceId msId) =
+    MseFFI.mseGetDuration msId
+
+
+{-| Set the duration of the MediaSource in seconds.
+
+Fails with `InvalidArgument` if the duration is negative or the MediaSource
+is not in `Open` state.
+
+    Mse.setDuration sourceId 300.0
+        |> Task.attempt DurationSet
+
+-}
+setDuration : MediaSourceId -> Float -> Task Error ()
+setDuration (MediaSourceId msId) duration =
+    MseFFI.mseSetDuration msId duration
+
+
+{-| Add a SourceBuffer with the given MIME type to a MediaSource.
+
+The MIME type must include a codecs parameter (e.g. `"video/mp4; codecs=avc1.42E01E"`).
+Fails with `InvalidArgument` if the MIME type is unsupported or the MediaSource
+is not `Open`.
+
+    Mse.addSourceBuffer sourceId "video/mp4; codecs=avc1.42E01E"
+        |> Task.attempt GotBuffer
+
+-}
+addSourceBuffer : MediaSourceId -> String -> Task Error SourceBufferId
+addSourceBuffer (MediaSourceId msId) mimeType =
+    MseFFI.mseAddSourceBuffer msId mimeType
+
+
+{-| Remove a SourceBuffer from a MediaSource.
+
+Fails with `InvalidArgument` if the SourceBuffer does not belong to this
+MediaSource.
+
+    Mse.removeSourceBuffer sourceId bufferId
+        |> Task.attempt BufferRemoved
+
+-}
+removeSourceBuffer : MediaSourceId -> SourceBufferId -> Task Error ()
+removeSourceBuffer (MediaSourceId msId) (SourceBufferId sbId) =
+    MseFFI.mseRemoveSourceBuffer msId sbId
+
+
+{-| Append binary media data to a SourceBuffer.
+
+Fails with `InvalidArgument` if `isUpdating` is True (a previous operation
+is still in progress). Wait for `onUpdateEnd` before appending again.
+
+    Mse.appendBuffer bufferId segment
+        |> Task.attempt AppendResult
+
+-}
+appendBuffer : SourceBufferId -> Bytes -> Task Error ()
+appendBuffer (SourceBufferId sbId) bytes =
+    MseFFI.mseAppendBuffer sbId bytes
+
+
+{-| Remove buffered data in the time range [start, end) from a SourceBuffer.
+
+Fails with `InvalidArgument` if `isUpdating` is True.
+
+    Mse.removeRange bufferId 0.0 30.0
+        |> Task.attempt RangeRemoved
+
+-}
+removeRange : SourceBufferId -> Float -> Float -> Task Error ()
+removeRange (SourceBufferId sbId) start end_ =
+    MseFFI.mseRemoveRange sbId start end_
+
+
+{-| Abort the current SourceBuffer operation and reset the parser.
+
+Fails with `InvalidArgument` if the MediaSource is not `Open`.
+
+    Mse.abort bufferId
+        |> Task.attempt Aborted
+
+-}
+abort : SourceBufferId -> Task Error ()
+abort (SourceBufferId sbId) =
+    MseFFI.mseAbort sbId
+
+
+{-| Check whether a SourceBuffer has an ongoing append or remove operation.
+
+    Mse.isUpdating bufferId
+        |> Task.perform GotIsUpdating
+
+-}
+isUpdating : SourceBufferId -> Task Never Bool
+isUpdating (SourceBufferId sbId) =
+    MseFFI.mseIsUpdating sbId
+
+
+{-| Get the list of buffered time ranges for a SourceBuffer.
+
+    Mse.getBuffered bufferId
+        |> Task.perform GotBuffered
+
+-}
+getBuffered : SourceBufferId -> Task Never (List { start : Float, end : Float })
+getBuffered (SourceBufferId sbId) =
+    MseFFI.mseGetBuffered sbId
+
+
+{-| Set the timestamp offset for a SourceBuffer. All appended media timestamps
+are shifted by this value (in seconds).
+
+    Mse.setTimestampOffset bufferId 10.0
+        |> Task.attempt OffsetSet
+
+-}
+setTimestampOffset : SourceBufferId -> Float -> Task Error ()
+setTimestampOffset (SourceBufferId sbId) offset =
+    MseFFI.mseSetTimestampOffset sbId offset
+
+
+{-| Set the append window for a SourceBuffer.
+
+Media outside [start, end] will be filtered out during append. Use
+`AppendWindowBound 0.0` and `AppendWindowBound (1/0)` for no restriction.
+
+    Mse.setAppendWindow bufferId (Mse.AppendWindowBound 0.0) (Mse.AppendWindowBound 60.0)
+        |> Task.attempt WindowSet
+
+-}
+setAppendWindow : SourceBufferId -> AppendWindowBound -> AppendWindowBound -> Task Error ()
+setAppendWindow (SourceBufferId sbId) (AppendWindowBound start) (AppendWindowBound end_) =
+    MseFFI.mseSetAppendWindow sbId start end_
+
+
+{-| Register a handler fired when the MediaSource transitions to `Open`.
+This is when SourceBuffers should be added. Replaces any previous handler.
+
+    Mse.onSourceOpen sourceId SourceOpened
+
+-}
+onSourceOpen : MediaSourceId -> msg -> Cmd msg
+onSourceOpen (MediaSourceId msId) msg =
+    MseFFI.mseOnSourceOpenCmd Task.perform msId msg
+
+
+{-| Register a handler fired when the MediaSource transitions to `Ended`.
+
+    Mse.onSourceEnded sourceId SourceEnded
+
+-}
+onSourceEnded : MediaSourceId -> msg -> Cmd msg
+onSourceEnded (MediaSourceId msId) msg =
+    MseFFI.mseOnSourceEndedCmd Task.perform msId msg
+
+
+{-| Register a handler fired when a SourceBuffer finishes an update operation.
+Use this to trigger the next `appendBuffer` call.
+
+    Mse.onUpdateEnd bufferId BufferUpdateComplete
+
+-}
+onUpdateEnd : SourceBufferId -> msg -> Cmd msg
+onUpdateEnd (SourceBufferId sbId) msg =
+    MseFFI.mseOnUpdateEndCmd Task.perform sbId msg
+
+
+{-| Register a handler fired when a SourceBuffer encounters an error during update.
+
+    Mse.onUpdateError bufferId BufferUpdateFailed
+
+-}
+onUpdateError : SourceBufferId -> msg -> Cmd msg
+onUpdateError (SourceBufferId sbId) msg =
+    MseFFI.mseOnUpdateErrorCmd Task.perform sbId msg
+
+
+{-| Clear the `sourceopen` handler for a MediaSource. -}
+clearSourceOpenHandler : MediaSourceId -> Cmd msg
+clearSourceOpenHandler (MediaSourceId msId) =
+    MseFFI.mseClearSourceOpenCmd Task.perform msId
+
+
+{-| Clear the `sourceended` handler for a MediaSource. -}
+clearSourceEndedHandler : MediaSourceId -> Cmd msg
+clearSourceEndedHandler (MediaSourceId msId) =
+    MseFFI.mseClearSourceEndedCmd Task.perform msId
+
+
+{-| Clear the `updateend` handler for a SourceBuffer. -}
+clearUpdateEndHandler : SourceBufferId -> Cmd msg
+clearUpdateEndHandler (SourceBufferId sbId) =
+    MseFFI.mseClearUpdateEndCmd Task.perform sbId
+
+
+{-| Clear the `error` handler for a SourceBuffer. -}
+clearUpdateErrorHandler : SourceBufferId -> Cmd msg
+clearUpdateErrorHandler (SourceBufferId sbId) =
+    MseFFI.mseClearUpdateErrorCmd Task.perform sbId

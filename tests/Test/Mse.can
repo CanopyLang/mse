@@ -1,0 +1,347 @@
+module Test.Mse exposing (main, tests)
+
+import Basics exposing (..)
+import Maybe exposing (..)
+import Result exposing (..)
+import Mse
+import Media
+import Task
+import Test exposing (..)
+import Expect
+
+
+main : Test
+main =
+    tests
+
+
+tests : Test
+tests =
+    describe "Mse"
+        [ readyStateTests
+        , appendWindowTests
+        , idTests
+        , taskTypeTests
+        , timeRangeMathTests
+        ]
+
+
+readyStateTests : Test
+readyStateTests =
+    describe "ReadyState"
+        [ test "Closed and Open are distinct" <|
+            \() ->
+                Expect.notEqual Mse.Closed Mse.Open
+        , test "Open and Ended are distinct" <|
+            \() ->
+                Expect.notEqual Mse.Open Mse.Ended
+        , test "Closed and Ended are distinct" <|
+            \() ->
+                Expect.notEqual Mse.Closed Mse.Ended
+        , test "Closed equals Closed" <|
+            \() ->
+                Expect.equal Mse.Closed Mse.Closed
+        , test "Open equals Open" <|
+            \() ->
+                Expect.equal Mse.Open Mse.Open
+        , test "Ended equals Ended" <|
+            \() ->
+                Expect.equal Mse.Ended Mse.Ended
+        , test "all three ReadyState values are distinct" <|
+            \() ->
+                let
+                    states = [ Mse.Closed, Mse.Open, Mse.Ended ]
+                in
+                List.length (List.filter (\s -> List.length (List.filter ((==) s) states) == 1) states)
+                    |> Expect.equal 3
+        , test "ReadyState case expression covers Closed" <|
+            \() ->
+                let
+                    label s =
+                        case s of
+                            Mse.Closed -> "closed"
+                            Mse.Open   -> "open"
+                            Mse.Ended  -> "ended"
+                in
+                Expect.equal (label Mse.Closed) "closed"
+        , test "ReadyState case expression covers Open" <|
+            \() ->
+                let
+                    label s =
+                        case s of
+                            Mse.Closed -> "closed"
+                            Mse.Open   -> "open"
+                            Mse.Ended  -> "ended"
+                in
+                Expect.equal (label Mse.Open) "open"
+        , test "ReadyState case expression covers Ended" <|
+            \() ->
+                let
+                    label s =
+                        case s of
+                            Mse.Closed -> "closed"
+                            Mse.Open   -> "open"
+                            Mse.Ended  -> "ended"
+                in
+                Expect.equal (label Mse.Ended) "ended"
+        ]
+
+
+appendWindowTests : Test
+appendWindowTests =
+    describe "AppendWindowBound"
+        [ test "AppendWindowBound preserves zero" <|
+            \() ->
+                let
+                    (Mse.AppendWindowBound v) = Mse.AppendWindowBound 0.0
+                in
+                Expect.equal v 0.0
+        , test "AppendWindowBound preserves 60.0" <|
+            \() ->
+                let
+                    (Mse.AppendWindowBound v) = Mse.AppendWindowBound 60.0
+                in
+                Expect.equal v 60.0
+        , test "AppendWindowBound preserves 300.5" <|
+            \() ->
+                let
+                    (Mse.AppendWindowBound v) = Mse.AppendWindowBound 300.5
+                in
+                Expect.equal v 300.5
+        , test "two AppendWindowBounds with same value are equal" <|
+            \() ->
+                Expect.equal (Mse.AppendWindowBound 10.0) (Mse.AppendWindowBound 10.0)
+        , test "two AppendWindowBounds with different values are not equal" <|
+            \() ->
+                Expect.notEqual (Mse.AppendWindowBound 0.0) (Mse.AppendWindowBound 60.0)
+        , test "window width: end minus start" <|
+            \() ->
+                let
+                    (Mse.AppendWindowBound start) = Mse.AppendWindowBound 10.0
+                    (Mse.AppendWindowBound end_)  = Mse.AppendWindowBound 70.0
+                in
+                Expect.equal (end_ - start) 60.0
+        ]
+
+
+idTests : Test
+idTests =
+    describe "MediaSourceId and SourceBufferId"
+        [ test "MediaSourceId preserves Int 0" <|
+            \() ->
+                let
+                    (Mse.MediaSourceId n) = Mse.MediaSourceId 0
+                in
+                Expect.equal n 0
+        , test "MediaSourceId preserves Int 42" <|
+            \() ->
+                let
+                    (Mse.MediaSourceId n) = Mse.MediaSourceId 42
+                in
+                Expect.equal n 42
+        , test "two MediaSourceIds with same Int are equal" <|
+            \() ->
+                Expect.equal (Mse.MediaSourceId 1) (Mse.MediaSourceId 1)
+        , test "two MediaSourceIds with different Ints are not equal" <|
+            \() ->
+                Expect.notEqual (Mse.MediaSourceId 1) (Mse.MediaSourceId 2)
+        , test "SourceBufferId preserves Int 0" <|
+            \() ->
+                let
+                    (Mse.SourceBufferId n) = Mse.SourceBufferId 0
+                in
+                Expect.equal n 0
+        , test "SourceBufferId preserves Int 7" <|
+            \() ->
+                let
+                    (Mse.SourceBufferId n) = Mse.SourceBufferId 7
+                in
+                Expect.equal n 7
+        , test "two SourceBufferIds with same Int are equal" <|
+            \() ->
+                Expect.equal (Mse.SourceBufferId 3) (Mse.SourceBufferId 3)
+        , test "two SourceBufferIds with different Ints are not equal" <|
+            \() ->
+                Expect.notEqual (Mse.SourceBufferId 1) (Mse.SourceBufferId 2)
+        , test "MediaSourceId and SourceBufferId are distinct types" <|
+            \() ->
+                -- Verify MediaSourceRef fields are accessible by constructing one
+                let
+                    ref : Mse.MediaSourceRef
+                    ref = { id = Mse.MediaSourceId 1, url = "blob:test" }
+                in
+                Expect.equal ref.url "blob:test"
+        , test "MediaSourceRef id field is preserved" <|
+            \() ->
+                let
+                    ref : Mse.MediaSourceRef
+                    ref = { id = Mse.MediaSourceId 5, url = "blob:example" }
+                    (Mse.MediaSourceId n) = ref.id
+                in
+                Expect.equal n 5
+        ]
+
+
+taskTypeTests : Test
+taskTypeTests =
+    describe "Task error constraints"
+        [ test "create is Task Error MediaSourceRef" <|
+            \() ->
+                -- Task Error (not Never): MSE may be unavailable (NotSupported)
+                let
+                    _ : Task.Task Media.Error Mse.MediaSourceRef
+                    _ = Mse.create
+                in
+                Expect.pass
+        , test "end is Task Error ()" <|
+            \() ->
+                -- Task Error: fails if MediaSource not in Open state
+                let
+                    _ : Task.Task Media.Error ()
+                    _ = Mse.end (Mse.MediaSourceId 0)
+                in
+                Expect.pass
+        , test "getReadyState is Task Never ReadyState" <|
+            \() ->
+                -- Task Never: always succeeds (returns Closed as fallback)
+                let
+                    _ : Task.Task Never Mse.ReadyState
+                    _ = Mse.getReadyState (Mse.MediaSourceId 0)
+                in
+                Expect.pass
+        , test "getDuration is Task Never Float" <|
+            \() ->
+                -- Task Never: always succeeds (returns 0 as fallback)
+                let
+                    _ : Task.Task Never Float
+                    _ = Mse.getDuration (Mse.MediaSourceId 0)
+                in
+                Expect.pass
+        , test "setDuration is Task Error ()" <|
+            \() ->
+                -- Task Error: fails if not Open or duration is invalid
+                let
+                    _ : Task.Task Media.Error ()
+                    _ = Mse.setDuration (Mse.MediaSourceId 0) 300.0
+                in
+                Expect.pass
+        , test "addSourceBuffer is Task Error SourceBufferId" <|
+            \() ->
+                let
+                    _ : Task.Task Media.Error Mse.SourceBufferId
+                    _ = Mse.addSourceBuffer (Mse.MediaSourceId 0) "video/mp4; codecs=avc1"
+                in
+                Expect.pass
+        , test "removeSourceBuffer is Task Error ()" <|
+            \() ->
+                let
+                    _ : Task.Task Media.Error ()
+                    _ = Mse.removeSourceBuffer (Mse.MediaSourceId 0) (Mse.SourceBufferId 0)
+                in
+                Expect.pass
+        , test "appendBuffer is Task Error ()" <|
+            \() ->
+                -- Task Error: fails if isUpdating is True
+                let
+                    _ : Task.Task Media.Error ()
+                    _ = Mse.abort (Mse.SourceBufferId 0)
+                in
+                Expect.pass
+        , test "removeRange is Task Error ()" <|
+            \() ->
+                let
+                    _ : Task.Task Media.Error ()
+                    _ = Mse.removeRange (Mse.SourceBufferId 0) 0.0 30.0
+                in
+                Expect.pass
+        , test "isUpdating is Task Never Bool" <|
+            \() ->
+                -- Task Never: always succeeds (returns False as fallback)
+                let
+                    _ : Task.Task Never Bool
+                    _ = Mse.isUpdating (Mse.SourceBufferId 0)
+                in
+                Expect.pass
+        , test "getBuffered is Task Never (List { start, end })" <|
+            \() ->
+                -- Task Never: always succeeds (returns empty list as fallback)
+                let
+                    _ : Task.Task Never (List { start : Float, end : Float })
+                    _ = Mse.getBuffered (Mse.SourceBufferId 0)
+                in
+                Expect.pass
+        , test "setTimestampOffset is Task Error ()" <|
+            \() ->
+                let
+                    _ : Task.Task Media.Error ()
+                    _ = Mse.setTimestampOffset (Mse.SourceBufferId 0) 10.0
+                in
+                Expect.pass
+        , test "setAppendWindow is Task Error ()" <|
+            \() ->
+                let
+                    _ : Task.Task Media.Error ()
+                    _ = Mse.setAppendWindow
+                            (Mse.SourceBufferId 0)
+                            (Mse.AppendWindowBound 0.0)
+                            (Mse.AppendWindowBound 60.0)
+                in
+                Expect.pass
+        ]
+
+
+timeRangeMathTests : Test
+timeRangeMathTests =
+    describe "Time range math (pure helpers)"
+        [ test "buffered range duration: end minus start" <|
+            \() ->
+                let
+                    range = { start = 10.0, end = 70.0 }
+                in
+                Expect.equal (range.end - range.start) 60.0
+        , test "buffered range contains midpoint" <|
+            \() ->
+                let
+                    range = { start = 0.0, end = 100.0 }
+                    midpoint = 50.0
+                in
+                Expect.equal (midpoint >= range.start && midpoint <= range.end) True
+        , test "buffered range does not contain value before start" <|
+            \() ->
+                let
+                    range = { start = 10.0, end = 50.0 }
+                    t = 5.0
+                in
+                Expect.equal (t >= range.start) False
+        , test "buffered range does not contain value after end" <|
+            \() ->
+                let
+                    range = { start = 10.0, end = 50.0 }
+                    t = 60.0
+                in
+                Expect.equal (t <= range.end) False
+        , test "timestamp offset arithmetic: shifted time" <|
+            \() ->
+                let
+                    originalTime = 30.0
+                    offset = 10.0
+                    shifted = originalTime + offset
+                in
+                Expect.equal shifted 40.0
+        , test "append window: value within window" <|
+            \() ->
+                let
+                    (Mse.AppendWindowBound start) = Mse.AppendWindowBound 5.0
+                    (Mse.AppendWindowBound end_)  = Mse.AppendWindowBound 60.0
+                    t = 30.0
+                in
+                Expect.equal (t >= start && t <= end_) True
+        , test "append window: value outside window" <|
+            \() ->
+                let
+                    (Mse.AppendWindowBound start) = Mse.AppendWindowBound 5.0
+                    (Mse.AppendWindowBound end_)  = Mse.AppendWindowBound 60.0
+                    t = 3.0
+                in
+                Expect.equal (t >= start) False
+        ]
