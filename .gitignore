@@ -1,0 +1,8 @@
+# Regenerable build caches (canopy build/test output) — not source.
+canopy-stuff/
+output/
+artifacts.dat
+*.elco
+node_modules/
+.DS_Store
+*.log
